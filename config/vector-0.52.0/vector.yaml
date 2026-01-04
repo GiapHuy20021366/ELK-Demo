@@ -1,0 +1,99 @@
+#                                    __   __  __
+#                                    \ \ / / / /
+#                                     \ V / / /
+#                                      \_/  \/
+#
+#                                    V E C T O R
+#                                   Configuration
+#
+# ------------------------------------------------------------------------------
+# Website: https://vector.dev
+# Docs: https://vector.dev/docs
+# Chat: https://chat.vector.dev
+# ------------------------------------------------------------------------------
+
+# Change this to use a non-default directory for Vector data storage:
+# data_dir: "/var/lib/vector"
+
+
+# Vector's GraphQL API (disabled by default)
+# Uncomment to try it out with the `vector top` command or
+# in your browser at http://localhost:8686
+# api:
+#   enabled: true
+#   address: "127.0.0.1:8686"
+data_dir: "D:/ELK-Demo/Vector-data"
+
+sources:
+  json_logs:
+    type: file
+    include:
+      - "D:/ELK-Demo/Logs/json/*.json"
+    read_from: beginning
+
+  text_logs:
+    type: file
+    include:
+      - "D:/ELK-Demo/Logs/text/*.log"
+    read_from: beginning
+
+transforms:
+  parse_json_logs:
+    type: remap
+    inputs:
+      - json_logs
+    source: |
+      parsed, err = parse_json(.message)
+
+      if err == null {
+        . = parsed
+
+        # parse ISO-8601 / RFC3339
+        .@timestamp = parse_timestamp!(.timestamp, "%+")
+        del(.timestamp)
+      } else {
+        # giữ nguyên log gốc để debug
+        .parse_error = to_string(err)
+        .raw_message = .message
+      }
+  parse_text_logs:
+    type: remap
+    inputs:
+      - text_logs
+    source: |
+      msg = to_string(.message) ?? ""
+
+      parsed, err = parse_regex(
+        msg,
+        r'^(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \[(?P<level>[A-Z]+)\] HTTP request handled (?P<json>\{.*\})$'
+      )
+
+      if err == null {
+        .@timestamp = parse_timestamp!(parsed.timestamp, "%Y-%m-%d %H:%M:%S%.3f")
+        .level = downcase!(to_string(parsed.level))
+        .message = "HTTP request handled"
+
+        payload, json_err = parse_json(parsed.json)
+        if json_err == null {
+          . = merge!(., payload)
+        }
+
+        .log_source = "text"
+      } else {
+        .log_source = "text_unparsed"
+      }
+
+sinks:
+  elasticsearch:
+    type: elasticsearch
+    inputs:
+      - parse_json_logs
+      - parse_text_logs
+    endpoint: "http://localhost:9200"
+
+    data_stream:
+      type: logs
+      dataset: app
+      namespace: demo
+
+
